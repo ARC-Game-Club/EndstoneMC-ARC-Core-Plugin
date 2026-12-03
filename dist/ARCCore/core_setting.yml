@@ -78,6 +78,9 @@ ENABLE_FIXED_DEPOSIT=True
 # MAIL_EXPIRE_DAYS [全服]：邮件保留天数（需 SYNC_CLIENT_SYNC_MAIL）；0 表示永不过期
 MAIL_EXPIRE_DAYS=30
 
+# 每日签到 [本服]：False 时隐藏主菜单「每日签到」入口并禁用签到（OP 面板「启用每日签到」同此键）
+ENABLE_CHECKIN=True
+
 # 出生点保护
 IF_PROTECT_SPAWN=False
 SPAWN_PROTECT_RANGE=8

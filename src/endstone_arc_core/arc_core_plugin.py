@@ -2740,6 +2740,10 @@ class ARCCorePlugin(Plugin):
         """领地系统总开关；关闭时不启位置追踪线程（进出领地提示）。"""
         return self._sky_eye_setting_bool("ENABLE_LAND_SYSTEM", True)
 
+    def _is_checkin_enabled(self) -> bool:
+        """每日签到总开关；False 时隐藏主菜单签到入口并禁用签到面板。"""
+        return self._sky_eye_setting_bool("ENABLE_CHECKIN", True)
+
     def _sync_land_position_thread(self) -> None:
         if self._is_land_system_enabled():
             self.start_position_thread()
@@ -5302,6 +5306,7 @@ class ARCCorePlugin(Plugin):
             text=lambda _p: lm.GetText("CHECKIN_MENU_BUTTON"),
             on_click=self.show_daily_checkin_panel,
             priority=lambda p: 0 if not self._player_has_checked_in_today(p) else 99,
+            visible=lambda _p: self._is_checkin_enabled(),
             icon=ui_icons.CHECKIN,
         )
         self._put_main_menu_button(
@@ -7321,6 +7326,10 @@ class ARCCorePlugin(Plugin):
 
     def show_daily_checkin_panel(self, player: Player):
         """每日签到：同一天仅一次，发放配置中的金钱与加权随机物品。"""
+        if not self._is_checkin_enabled():
+            msg = self.language_manager.GetText("CHECKIN_DISABLED") or "[弧光核心]签到功能已关闭。"
+            player.send_message(msg)
+            return
         player_xuid = str(player.xuid)
         today = self._today_checkin_date_str()
         self.init_player_local_info(player)

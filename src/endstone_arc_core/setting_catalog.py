@@ -77,6 +77,7 @@ SETTING_GROUPS: List[Dict[str, object]] = [
                 choices=QQ_DEATH_BROADCAST_CHOICES,
             ),
             _s("ENABLE_CLEANER", "启用清道夫", "bool", choices=BOOL_CHOICES),
+            _s("ENABLE_CHECKIN", "启用每日签到", "bool", choices=BOOL_CHOICES),
             _s("UI_ICONS_ENABLED", "表单按钮图标（需客户端资源包）", "bool", choices=BOOL_CHOICES),
             _s("NEWBIE_BOOK_AUTO_OPEN_ON_JOIN", "新手书新玩家进服自动打开", "bool", choices=BOOL_CHOICES),
             _s("NEWBIE_BOOK_AUTO_OPEN_DELAY_SEC", "新手书进服自动打开延迟（秒）", "int", placeholder="5"),

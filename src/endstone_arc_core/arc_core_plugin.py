@@ -32,6 +32,7 @@ from endstone_arc_core.LandSystem import LandSystem
 from endstone_arc_core.TitleSystem import TitleSystem, DEFAULT_RARITY
 from endstone_arc_core.ConditionalTitle import ConditionalTitleManager, RichestTitleProvider
 from endstone_arc_core.EntityDisplayNameManager import EntityDisplayNameManager
+from endstone_arc_core.pack_lang import PackLangManager
 from endstone_arc_core.PlayerActivityStats import PlayerActivityStats
 from endstone_arc_core.arc_error_log import append_arc_error_log, format_context_lines
 from endstone_arc_core.sky_eye_log import SkyEyeStore, format_sky_eye_records, prune_sky_eye_logs
@@ -182,6 +183,16 @@ class ARCCorePlugin(Plugin):
             grant_unlock_reward=None,
         )
         self.entity_display_name_manager = EntityDisplayNameManager(Path(MAIN_PATH), logger=None)
+        # 附加包语言表（世界资源包/行为包 texts/*.lang）：物品/实体等键自动本地化
+        try:
+            self.pack_lang_manager = PackLangManager(
+                logger=None,
+                language_code_provider=lambda: self.setting_manager.GetSetting('DEFAULT_LANGUAGE_CODE'),
+            )
+            self.entity_display_name_manager.pack_lang = self.pack_lang_manager
+        except Exception as e:
+            self.pack_lang_manager = None
+            print(f"[ARC Core]PackLangManager init error: {e}")
         self.activity_stats = PlayerActivityStats(self.database_manager, logger=None)
         self.sidebar_system = SidebarSystem(self)
         # 主菜单按钮注册表：button_id -> {text, on_click, priority, visible}
@@ -522,6 +533,8 @@ class ARCCorePlugin(Plugin):
         self.land_system.set_logger(self.logger)
         self.land_system.reload_config()
         self.entity_display_name_manager.logger = self.logger
+        if getattr(self, "pack_lang_manager", None) is not None:
+            self.pack_lang_manager.logger = self.logger
         self.activity_stats.logger = self.logger
         try:
             self.activity_stats.start_writer()
@@ -15274,6 +15287,8 @@ class ARCCorePlugin(Plugin):
             self.newbie_book.reload()
             self.language_manager.ReloadCurrentLanguage()
             self.entity_display_name_manager.reload()
+            if getattr(self, "pack_lang_manager", None) is not None:
+                self.pack_lang_manager.reload()
             if self.sync_server and self.sync_server.is_running():
                 self.sync_server.broadcast_settings()
             if self.sync_client and self.sync_client.is_running():
@@ -16984,6 +16999,43 @@ class ARCCorePlugin(Plugin):
                     "z": float(pos[2]), "dimension": dim}
         except Exception:
             return None
+
+    def api_get_pack_translation(self, key: str) -> Optional[str]:
+        """附加包语言表原始键查找（worlds 资源/行为包 texts/*.lang）。未命中返回 None。"""
+        if getattr(self, "pack_lang_manager", None) is None:
+            return None
+        try:
+            return self.pack_lang_manager.lookup(key)
+        except Exception:
+            return None
+
+    def api_get_pack_item_name(self, item_type: str) -> Optional[str]:
+        """附加包物品显示名（如 twm:scroll → 护符卷轴）；原版/未命中返回 None。"""
+        if getattr(self, "pack_lang_manager", None) is None:
+            return None
+        try:
+            return self.pack_lang_manager.get_item_name(item_type)
+        except Exception:
+            return None
+
+    def api_get_pack_entity_name(self, entity_type_id: str) -> Optional[str]:
+        """附加包实体显示名（如 alexscaves:atlatitan → 擎天龙）；未命中返回 None。"""
+        if getattr(self, "pack_lang_manager", None) is None:
+            return None
+        try:
+            return self.pack_lang_manager.get_entity_name(entity_type_id)
+        except Exception:
+            return None
+
+    def api_reload_pack_lang(self) -> bool:
+        """强制重扫附加包语言表（OP 重载配置会自动触发；其它插件亦可调用）。"""
+        if getattr(self, "pack_lang_manager", None) is None:
+            return False
+        try:
+            self.pack_lang_manager.reload()
+            return True
+        except Exception:
+            return False
 
     def api_has_land_nearby_chunk(
         self, cx: int, cz: int, dimension: str = "overworld", radius: int = 1

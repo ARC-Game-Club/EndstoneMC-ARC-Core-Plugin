@@ -3984,6 +3984,58 @@ class ARCCorePlugin(Plugin):
             self._add_column_if_not_exists('player_local_info', col, decl)
         return ok
 
+    def init_local_seen_players_table(self) -> bool:
+        """Initialize per-server table tracking players who have actually joined this server.
+
+        Kept strictly local (never registered for cross-server sync) so cross-server
+        veterans arriving on a sync-client sub-server for the first time are still
+        recognized as local newcomers (newbie_commands / welcome / newbie_book).
+        """
+        table_existed = bool(
+            self.database_manager.query_one(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='local_seen_players'",
+                (),
+            )
+        )
+        ok = self.database_manager.create_table(
+            'local_seen_players',
+            {
+                'xuid': 'TEXT PRIMARY KEY',
+                'first_join_at': 'TEXT',
+            },
+        )
+        if ok and not table_existed:
+            if not self._is_sync_consumer_client():
+                try:
+                    self.database_manager.execute(
+                        "INSERT OR IGNORE INTO local_seen_players (xuid, first_join_at) "
+                        "SELECT xuid, COALESCE(last_join_time, datetime('now', 'localtime')) "
+                        "FROM player_basic_info "
+                        "WHERE xuid IS NOT NULL AND TRIM(xuid) != ''",
+                        (),
+                    )
+                except Exception as e:
+                    self._safe_log('warning', f"[ARC Core]Seed local_seen_players from basic_info error: {e}")
+            else:
+                try:
+                    has_lands = bool(
+                        self.database_manager.query_one(
+                            "SELECT name FROM sqlite_master WHERE type='table' AND name='lands'",
+                            (),
+                        )
+                    )
+                    if has_lands:
+                        self.database_manager.execute(
+                            "INSERT OR IGNORE INTO local_seen_players (xuid, first_join_at) "
+                            "SELECT DISTINCT owner_xuid, datetime('now', 'localtime') "
+                            "FROM lands "
+                            "WHERE owner_xuid IS NOT NULL AND TRIM(owner_xuid) != ''",
+                            (),
+                        )
+                except Exception as e:
+                    self._safe_log('warning', f"[ARC Core]Seed local_seen_players from lands error: {e}")
+        return bool(ok)
+
     def _migrate_player_basic_info_split(self) -> None:
         """Normalize tables: check-in is local; playtime/session is cross-server.
 
@@ -4271,7 +4323,8 @@ class ARCCorePlugin(Plugin):
         local_ok = self.init_player_local_table()
         self._migrate_player_basic_info_split()
         self._dedupe_player_basic_info_rows()
-        return bool(result and local_ok)
+        seen_ok = self.init_local_seen_players_table()
+        return bool(result and local_ok and seen_ok)
 
     def _dedupe_player_basic_info_rows(self) -> None:
         """按 xuid 去重 player_basic_info 历史重复行，并给 xuid 建唯一索引。
@@ -4398,6 +4451,38 @@ class ARCCorePlugin(Plugin):
                 "error",
                 f"{ColorFormat.RED}[ARC Core]Init player local info error: {str(e)}",
             )
+            return False
+
+    def _is_local_seen_player(self, xuid: str) -> bool:
+        """Return True if xuid has previously completed join on this server."""
+        xuid_s = str(xuid or "").strip()
+        if not xuid_s:
+            return False
+        try:
+            row = self.database_manager.query_one(
+                "SELECT 1 FROM local_seen_players WHERE xuid = ?",
+                (xuid_s,),
+            )
+            return row is not None
+        except Exception as e:
+            self._safe_log("warning", f"[ARC Core]Check local_seen_players error: {e}")
+            return False
+
+    def _mark_local_seen_player(self, xuid: str) -> bool:
+        """Record xuid as having joined this server."""
+        xuid_s = str(xuid or "").strip()
+        if not xuid_s:
+            return False
+        try:
+            return bool(
+                self.database_manager.execute(
+                    "INSERT OR IGNORE INTO local_seen_players (xuid, first_join_at) "
+                    "VALUES (?, datetime('now', 'localtime'))",
+                    (xuid_s,),
+                )
+            )
+        except Exception as e:
+            self._safe_log("warning", f"[ARC Core]Mark local_seen_players error: {e}")
             return False
 
     def init_player_basic_info(self, player: Player) -> bool:
@@ -4565,7 +4650,14 @@ class ARCCorePlugin(Plugin):
         try:
             player_xuid = self._resolve_xuid(player)
             success = True
-            is_new_player = False
+            is_global_new = False
+
+            # 本服是否首次进服（跨服老玩家首次来到本服也算本服新人）
+            is_local_new = (
+                not self._is_local_seen_player(player_xuid)
+                if str(player_xuid or "").strip()
+                else False
+            )
 
             # 检查并初始化玩家基本信息（使用XUID作为主键）
             basic_info = self.database_manager.query_one(
@@ -4592,7 +4684,9 @@ class ARCCorePlugin(Plugin):
                             f"[ARC Core]Apply hub basic info error: {e}",
                         )
             if not basic_info:
-                is_new_player = True  # 本服与同步中心均无记录 → 新玩家
+                is_global_new = True  # 本服与同步中心均无记录 → 全服新玩家
+                if not str(player_xuid or "").strip():
+                    is_local_new = True
                 if not self.init_player_basic_info(player):
                     self._safe_log('error', f"{ColorFormat.RED}[ARC Core]Failed to init basic info for player {player.name}")
                     success = False
@@ -4617,12 +4711,15 @@ class ARCCorePlugin(Plugin):
             else:
                 # 获取初始化后的金钱数量用于日志
                 money = self.get_player_money(player)
-                if is_new_player:
+                if is_global_new:
                     self._safe_log('info', f"{ColorFormat.GREEN}[ARC Core]Initialized economy data for new player {player.name}, balance: {money}")
                 else:
                     self._safe_log('info', f"{ColorFormat.GREEN}[ARC Core]Ensured economy data for player {player.name}, balance: {money}")
 
-            return success, is_new_player
+            if success and str(player_xuid or "").strip():
+                self._mark_local_seen_player(player_xuid)
+
+            return success, is_local_new
         except Exception as e:
             self._safe_log('error', f"{ColorFormat.RED}[ARC Core]Ensure player data initialized error: {str(e)}")
             return False, False

@@ -302,12 +302,12 @@ FILL_INVITER_FAIL_ALREADY_HAS_INVITER=[弧光核心]您已经填写过邀请人�
 FILL_INVITER_FAIL_PLAYER_NOT_FOUND=[弧光核心]未找到该玩家，请确认名字是否正确（区分大小写）
 FILL_INVITER_FAIL_CANNOT_INVITE_SELF=[弧光核心]不能将自己设置为邀请人
 FILL_INVITER_FAIL_SYSTEM_ERROR=[弧光核心]系统错误，请联系服务器管理员
-INVITE_REWARD_PENDING_HINT=[弧光核心]您有 {0} 份邀请奖励待领取，使用 /arc 打开菜单并在"我的信息"中领取
+INVITE_REWARD_PENDING_HINT=[弧光核心]您有 {0} 份邀请奖励已发至邮箱，请打开主菜单「邮箱」领取
 INVITE_REWARD_CLAIM_RESULT_TITLE=领取邀请奖励
 INVITE_REWARD_CLAIM_RESULT_CONTENT=本次成功领取 {0} 份邀请奖励
 INVITE_REWARD_CLAIM_NOTHING=[弧光核心]当前没有可领取的邀请奖励
 INVITE_REWARD_GIVE_SELF_HINT=[弧光核心]您已获得邀请奖励：物品数量 {0}，金钱 {1}，免费领地格子 {2}
-INVITE_REWARD_GIVE_INVITER_HINT=[弧光核心]您成功邀请了新玩家 {0}，获得了一份邀请奖励，可在"我的信息"中领取
+INVITE_REWARD_GIVE_INVITER_HINT=[弧光核心]您成功邀请了新玩家 {0}，邀请奖励已发至您的邮箱，请打开主菜单「邮箱」查收
 
 
 # 银行系统
@@ -1505,3 +1505,14 @@ MY_INFO_CLAIM_INVITE_REWARD_BUTTON_COUNT=领取邀请奖励（{0} 份）
 SUICIDE_CONFIRM_TITLE=确认重生
 SUICIDE_CONFIRM_CONTENT=确定要立即重生吗？该操作将执行自杀重生，请注意随身物品安全。
 SUICIDE_CONFIRM_YES_BUTTON=确认重生
+
+# ---- 邀请奖励邮件化（0.9.103+）----
+MAIL_ATTACH_FREE_LAND_BLOCKS_LINE=§b免费领地格子 ×{0}§r
+MAIL_CLAIM_FREE_LAND_BLOCKS_PART=免费领地格子 {0}
+INVITE_REWARD_MAIL_TITLE=邀请奖励
+INVITE_REWARD_MAIL_CONTENT_SELF=你已成功绑定邀请人「{0}」，请点击下方按钮领取你的邀请奖励！
+INVITE_REWARD_MAIL_CONTENT_INVITER=你成功邀请了新玩家「{0}」，请点击下方按钮领取你的邀请奖励！
+INVITE_REWARD_MAIL_CONTENT_DEFAULT=恭喜获得 {0} 份邀请奖励，请点击下方按钮领取附件！
+INVITE_REWARD_MIGRATED_TO_MAIL_CONTENT=已将 {0} 份待领邀请奖励发至您的邮箱，请打开主菜单「邮箱」领取附件！
+FILL_INVITER_SUBMIT_SUCCESS_MAIL=[弧光核心]成功绑定邀请人：{0}，邀请奖励已发至您的邮箱，请打开主菜单「邮箱」查收
+INVITE_REWARD_MAIL_INVITER_NOTIFY=[弧光核心]您成功邀请了新玩家 {0}，邀请奖励已发至您的邮箱，请打开主菜单「邮箱」查收

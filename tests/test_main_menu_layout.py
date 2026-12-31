@@ -233,17 +233,94 @@ class TestMainMenuLayout(unittest.TestCase):
         self.assertIn("arc_core:titles", ids)
         self.assertIn("arc_core:my_info", ids)
 
-    def test_invite_reward_and_unread_mail_float_to_top(self):
+    def test_invite_reward_not_in_main_menu_and_unread_mail_floats_to_top(self):
         plugin = _build_fake_plugin(checked_in=True, unread=3, pending_invite=2, has_achievement=True)
         items = list(plugin._iter_main_menu_buttons_for_player(_FakePlayer()))
         ids = [bid for _t, _i, bid, _cb in items]
         texts = {bid: text for text, _i, bid, _cb in items}
 
-        self.assertEqual(ids[0], "arc_core:claim_invite_reward")
-        self.assertEqual(ids[1], "arc_core:mail")
+        self.assertNotIn("arc_core:claim_invite_reward", ids)
+        self.assertEqual(ids[0], "arc_core:mail")
         self.assertEqual(ids[-1], "arc_core:checkin")
-        self.assertIn("2", texts["arc_core:claim_invite_reward"])
         self.assertIn("3", texts["arc_core:mail"])
+
+    def test_send_invite_reward_mail_and_atomic_migration(self):
+        sent_mails = []
+        notified = []
+
+        class _CaptureMail:
+            def send_mail(self, **kwargs):
+                sent_mails.append(kwargs)
+                return "mail-id-1"
+
+        class _AtomicDB:
+            def __init__(self, pending=0):
+                self.pending = pending
+
+            def query_one(self, sql, params=()):
+                return {"pending_invite_reward_times": self.pending}
+
+            def execute_and_get_rowcount(self, sql, params=()):
+                if self.pending > 0:
+                    self.pending = 0
+                    return 1
+                return 0
+
+        plugin = _build_fake_plugin(pending_invite=2)
+        plugin.database_manager = _AtomicDB(pending=2)
+        plugin.mail_system = _CaptureMail()
+        plugin.get_invite_reward_config = lambda: {
+            "item_name": "minecraft:diamond",
+            "item_count": 3,
+            "money": 100.0,
+            "free_blocks": 10,
+        }
+        plugin._round_money = lambda v: round(float(v), 2)
+        plugin._find_online_player_by_xuid = lambda x: _FakePlayer(xuid=x)
+        plugin._notify_important = lambda p, msg, title="": notified.append((p.xuid, msg, title))
+        plugin._toast_title = lambda _k, default="": default
+        plugin.add_pending_invite_rewards = lambda _x, _t: (_ for _ in ()).throw(AssertionError("should not rollback"))
+        plugin.logger = types.SimpleNamespace(error=lambda _m: None)
+
+        for name in ("send_invite_reward_mail", "_migrate_pending_invite_rewards_to_mail"):
+            fn = _extract_method("ARCCorePlugin", name, extra_ns={"Optional": __import__("typing").Optional, "ColorFormat": types.SimpleNamespace(RED="")})
+            setattr(plugin, name, types.MethodType(fn, plugin))
+
+        player = _FakePlayer(name="Alex", xuid="20002")
+        self.assertEqual(plugin._migrate_pending_invite_rewards_to_mail(player, notify_online=True), 2)
+        # 第二次调用不会重复发邮件
+        self.assertEqual(plugin._migrate_pending_invite_rewards_to_mail(player, notify_online=True), 0)
+        self.assertEqual(len(sent_mails), 1)
+        m = sent_mails[0]
+        self.assertEqual(m["receiver_xuid"], "20002")
+        self.assertEqual(m["items"], [{"item_name": "minecraft:diamond", "count": 6}])
+        self.assertEqual(m["money"], 200.0)
+        self.assertEqual(m["free_land_blocks"], 20)
+        self.assertEqual(len(notified), 1)
+
+    def test_mail_deliver_attachments_grants_free_land_blocks(self):
+        state = {"free_blocks": 100, "money": 0.0}
+        plugin = _build_fake_plugin()
+        plugin.increase_player_money = lambda _p, amt, notify=False: (state.__setitem__("money", state["money"] + amt) or True)
+        plugin._format_money_display = lambda v: str(v)
+        plugin._grant_items_to_player = lambda _p, items: [f"{it['item_name']}×{it['count']}" for it in items]
+        plugin.get_player_free_land_blocks = lambda _p: state["free_blocks"]
+        plugin.set_player_free_land_blocks = lambda _p, val: (state.__setitem__("free_blocks", val) or True)
+        plugin.report_arc_error = lambda *a, **kw: (_ for _ in ()).throw(AssertionError(a))
+        fn = _extract_method(
+            "ARCCorePlugin",
+            "_mail_deliver_attachments",
+            extra_ns={"Dict": __import__("typing").Dict, "Any": __import__("typing").Any, "List": __import__("typing").List},
+        )
+        plugin._mail_deliver_attachments = types.MethodType(fn, plugin)
+
+        parts = plugin._mail_deliver_attachments(
+            _FakePlayer(),
+            {"mail_id": "m1", "money": 50.0, "items": [{"item_name": "minecraft:diamond", "count": 1}], "free_land_blocks": 15},
+        )
+        self.assertEqual(state["money"], 50.0)
+        self.assertEqual(state["free_blocks"], 115)
+        self.assertTrue(any("15" in p for p in parts))
 
     def test_suicide_confirm_panel(self):
         plugin = _build_fake_plugin()

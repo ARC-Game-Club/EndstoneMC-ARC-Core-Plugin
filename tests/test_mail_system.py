@@ -217,6 +217,43 @@ class MailItemNormalizationTests(MailTestBase):
         v = mail.build_view(mail.get_mail(mid), "x")
         self.assertFalse(v["has_attachment"])
         self.assertFalse(v["unclaimed"])
+        self.assertEqual(v["free_land_blocks"], 0)
+
+    def test_free_land_blocks_attachment_encode_decode(self):
+        mail = self.make_mail()
+        mid = mail.send_mail(
+            "xuid_a", "A", "系统", "邀请奖励", "绑定成功",
+            items=[{"item_name": "minecraft:diamond", "count": 2}],
+            money=50.0,
+            free_land_blocks=15,
+        )
+        v = mail.build_view(mail.get_mail(mid), "xuid_a")
+        self.assertTrue(v["has_attachment"])
+        self.assertTrue(v["unclaimed"])
+        self.assertEqual(v["items"], [{"item_name": "minecraft:diamond", "count": 2}])
+        self.assertEqual(v["money"], 50.0)
+        self.assertEqual(v["free_land_blocks"], 15)
+
+        recent = mail.list_recent_mails(10)
+        self.assertEqual(recent[0]["items"], [{"item_name": "minecraft:diamond", "count": 2}])
+        self.assertEqual(recent[0]["free_land_blocks"], 15)
+
+    def test_free_land_blocks_only_mail_is_claimable(self):
+        mail = self.make_mail()
+        mid = mail.send_mail("xuid_a", "A", "系统", "领地奖励", "", free_land_blocks=10)
+        v = mail.build_view(mail.get_mail(mid), "xuid_a")
+        self.assertEqual(v["items"], [])
+        self.assertEqual(v["money"], 0.0)
+        self.assertEqual(v["free_land_blocks"], 10)
+        self.assertTrue(v["has_attachment"])
+        self.assertTrue(v["unclaimed"])
+
+    def test_normalize_items_ignores_arc_reward_entries(self):
+        out = MailSystem.normalize_items([
+            {"arc_reward": "free_land_blocks", "name": "免费领地格子", "count": 10},
+            {"item_name": "minecraft:diamond", "count": 1},
+        ])
+        self.assertEqual(out, [{"item_name": "minecraft:diamond", "count": 1}])
 
 
 class MailDeleteTests(MailTestBase):

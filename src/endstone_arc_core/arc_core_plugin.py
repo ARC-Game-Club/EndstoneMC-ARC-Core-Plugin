@@ -1326,27 +1326,11 @@ class ARCCorePlugin(Plugin):
         def _join_hints(p):
             self._send_text(p, self.language_manager.GetText('PLAYER_JOIN_HINT'))
             try:
-                player_xuid = str(p.xuid)
-                pending_info = self.database_manager.query_one(
-                    "SELECT pending_invite_reward_times FROM player_basic_info WHERE xuid = ?",
-                    (player_xuid,),
-                )
-                if pending_info is not None:
-                    try:
-                        pending_times = int(
-                            pending_info.get('pending_invite_reward_times', 0) or 0
-                        )
-                    except (ValueError, TypeError):
-                        pending_times = 0
-                    if pending_times > 0:
-                        p.send_message(
-                            self.language_manager.GetText(
-                                'INVITE_REWARD_PENDING_HINT'
-                            ).format(pending_times)
-                        )
+                # 旧版待领邀请奖励自动转为邮件附件（在 _mail_join_notify 之前执行，合并成一条未读提醒）
+                self._migrate_pending_invite_rewards_to_mail(p, notify_online=False)
             except Exception as e:
                 self.logger.error(
-                    f"{ColorFormat.RED}[ARC Core]Check pending invite rewards on join error: {str(e)}"
+                    f"{ColorFormat.RED}[ARC Core]Migrate pending invite rewards to mail on join error: {str(e)}"
                 )
             try:
                 if self._is_fixed_deposit_enabled():
@@ -5420,14 +5404,6 @@ class ARCCorePlugin(Plugin):
             icon=ui_icons.CHECKIN,
         )
         self._put_main_menu_button(
-            "arc_core:claim_invite_reward",
-            text=self._claim_invite_reward_menu_text,
-            on_click=lambda p: self.claim_invite_rewards(p, on_back=self.show_main_menu),
-            priority=1,
-            visible=lambda p: self._get_player_pending_invite_reward_times(p) > 0,
-            icon=ui_icons.CLAIM_REWARD,
-        )
-        self._put_main_menu_button(
             "arc_core:newbie",
             text=lambda _p: lm.GetText("NEWBIE_GUIDE_BUTTON"),
             on_click=self.show_newbie_welcome_panel,
@@ -5988,6 +5964,7 @@ class ARCCorePlugin(Plugin):
         else:
             inviter_name = self.language_manager.GetText('INVITER_NONE_TEXT')
 
+        self._migrate_pending_invite_rewards_to_mail(player, notify_online=True)
         pending_times = self._get_player_pending_invite_reward_times(player)
 
         info_content = self.language_manager.GetText('MY_INFO_PANEL_CONTENT').format(
@@ -6012,14 +5989,6 @@ class ARCCorePlugin(Plugin):
                 self.language_manager.GetText('MY_INFO_FILL_INVITER_BUTTON'),
                 icon=self._ui_icon(ui_icons.FILL_INVITER),
                 on_click=self.show_fill_inviter_panel
-            )
-
-        # 有待领取邀请奖励时显示“领取邀请奖励”按钮
-        if pending_times > 0:
-            my_info_panel.add_button(
-                self.language_manager.GetText('MY_INFO_CLAIM_INVITE_REWARD_BUTTON'),
-                icon=self._ui_icon(ui_icons.CLAIM_REWARD),
-                on_click=lambda p: self.claim_invite_rewards(p, on_back=self.show_my_info_panel),
             )
 
         my_info_panel.add_button(
@@ -6377,6 +6346,7 @@ class ARCCorePlugin(Plugin):
         money: float = 0.0,
         sender_name: str = "系统",
         expire_days: Optional[float] = None,
+        free_land_blocks: int = 0,
     ) -> bool:
         """给玩家发一封个人邮件（支持不在线玩家，按 xuid/名字落库）。
 
@@ -6396,6 +6366,7 @@ class ARCCorePlugin(Plugin):
             items=items,
             money=money,
             expire_days=expire_days,
+            free_land_blocks=free_land_blocks,
         )
         if not mail_id:
             return False
@@ -6419,6 +6390,7 @@ class ARCCorePlugin(Plugin):
         sender_name: str = "系统",
         announce: bool = False,
         expire_days: Optional[float] = None,
+        free_land_blocks: int = 0,
     ) -> bool:
         """发一封全服邮件（每名玩家各自领取附件）。
 
@@ -6431,11 +6403,12 @@ class ARCCorePlugin(Plugin):
             items=items,
             money=money,
             expire_days=expire_days,
+            free_land_blocks=free_land_blocks,
         )
         if not mail_id:
             return False
         if announce:
-            if items or money > 0:
+            if items or money > 0 or (free_land_blocks or 0) > 0:
                 announce_key = "MAIL_GLOBAL_ANNOUNCE_ATTACH"
             else:
                 announce_key = "MAIL_GLOBAL_ANNOUNCE"
@@ -6674,23 +6647,49 @@ class ARCCorePlugin(Plugin):
                 self.show_my_info_panel(player)
                 return
 
-            # 给自己发放一次邀请奖励
-            self.grant_invite_reward_to_player(player, 1)
+            # 双方邀请奖励均自动发至邮箱（以附件形式领取，支持物品/金币/免费领地格子）
+            self_mail_content = self.language_manager.GetTextOrDefault(
+                'INVITE_REWARD_MAIL_CONTENT_SELF',
+                '你已成功绑定邀请人「{0}」，请点击下方按钮领取你的邀请奖励！',
+            ).format(inviter_name_input)
+            self.send_invite_reward_mail(
+                player_xuid,
+                player.name,
+                times=1,
+                content=self_mail_content,
+                notify_online=False,
+            )
 
-            # 给邀请人累加一份待领取奖励
-            self.add_pending_invite_rewards(inviter_xuid, 1)
+            inviter_name = self.get_player_name_by_xuid(inviter_xuid) or inviter_name_input
+            inviter_mail_content = self.language_manager.GetTextOrDefault(
+                'INVITE_REWARD_MAIL_CONTENT_INVITER',
+                '你成功邀请了新玩家「{0}」，请点击下方按钮领取你的邀请奖励！',
+            ).format(player.name)
+            self.send_invite_reward_mail(
+                inviter_xuid,
+                inviter_name,
+                times=1,
+                content=inviter_mail_content,
+                notify_online=False,
+            )
 
             self._notify_important(
                 player,
-                self.language_manager.GetText('FILL_INVITER_SUBMIT_SUCCESS').format(inviter_name_input),
+                self.language_manager.GetTextOrDefault(
+                    'FILL_INVITER_SUBMIT_SUCCESS_MAIL',
+                    '[弧光核心]成功绑定邀请人：{0}，邀请奖励已发至您的邮箱，请打开主菜单「邮箱」查收',
+                ).format(inviter_name_input),
                 title=self._toast_title("INVITE_TOAST_TITLE", "邀请奖励"),
             )
 
-            inviter_player = self.server.get_player(inviter_name_input)
+            inviter_player = self._find_online_player_by_xuid(inviter_xuid)
             if inviter_player is not None:
                 self._notify_important(
                     inviter_player,
-                    self.language_manager.GetText('INVITE_REWARD_GIVE_INVITER_HINT').format(player.name),
+                    self.language_manager.GetTextOrDefault(
+                        'INVITE_REWARD_MAIL_INVITER_NOTIFY',
+                        '[弧光核心]您成功邀请了新玩家 {0}，邀请奖励已发至您的邮箱，请打开主菜单「邮箱」查收',
+                    ).format(player.name),
                     title=self._toast_title("INVITE_TOAST_TITLE", "邀请奖励"),
                 )
 
@@ -6704,52 +6703,125 @@ class ARCCorePlugin(Plugin):
         )
         player.send_form(fill_inviter_panel)
 
-    def claim_invite_rewards(self, player: Player, on_back=None):
-        """领取玩家待领取的邀请奖励"""
-        player_xuid = str(player.xuid)
-        back_cb = on_back if callable(on_back) else self.show_main_menu
+    def send_invite_reward_mail(
+        self,
+        receiver_xuid: str,
+        receiver_name: str = "",
+        times: int = 1,
+        *,
+        title: Optional[str] = None,
+        content: Optional[str] = None,
+        notify_online: bool = True,
+    ) -> str:
+        """把邀请奖励（物品 + 金币 + 免费领地格子）作为个人邮件发到玩家邮箱。"""
+        rx = str(receiver_xuid or "").strip()
+        if not rx or times <= 0:
+            return ""
+        cfg = self.get_invite_reward_config()
+        total_item_count = int(cfg.get('item_count', 0) or 0) * int(times)
+        total_money = self._round_money(float(cfg.get('money', 0) or 0) * int(times))
+        total_free_blocks = int(cfg.get('free_blocks', 0) or 0) * int(times)
+        item_name = str(cfg.get('item_name') or '').strip()
+        items = [{"item_name": item_name, "count": total_item_count}] if item_name and total_item_count > 0 else []
+        if not items and total_money <= 0 and total_free_blocks <= 0:
+            return ""
+        mail_title = title or self.language_manager.GetTextOrDefault('INVITE_REWARD_MAIL_TITLE', '邀请奖励')
+        mail_content = content or self.language_manager.GetTextOrDefault(
+            'INVITE_REWARD_MAIL_CONTENT_DEFAULT',
+            '恭喜获得 {0} 份邀请奖励，请点击下方按钮领取附件！',
+        ).format(times)
+        sender_name = self.language_manager.GetText('MAIL_SENDER_SYSTEM') or '系统'
+        mail_id = self.mail_system.send_mail(
+            receiver_xuid=rx,
+            receiver_name=str(receiver_name or ''),
+            sender_name=sender_name,
+            title=mail_title,
+            content=mail_content,
+            items=items,
+            money=total_money,
+            free_land_blocks=total_free_blocks,
+        )
+        if mail_id and notify_online:
+            online = self._find_online_player_by_xuid(rx)
+            if online is not None:
+                self._notify_important(
+                    online,
+                    self.language_manager.GetTextOrDefault(
+                        "MAIL_NEW_MAIL_NOTIFY",
+                        "收到新邮件「{0}」，打开主菜单-邮箱查收",
+                    ).format(str(mail_title or "").strip()),
+                    title=self._toast_title("MAIL_TOAST_TITLE", "邮箱"),
+                )
+        return mail_id
+
+    def _migrate_pending_invite_rewards_to_mail(
+        self, player: Player, *, notify_online: bool = False
+    ) -> int:
+        """把旧版 pending_invite_reward_times 原子转为个人邮件附件，避免重复发放。"""
+        player_xuid = str(getattr(player, "xuid", "") or "").strip()
+        if not player_xuid:
+            return 0
         pending_times = self._get_player_pending_invite_reward_times(player)
-
         if pending_times <= 0:
-            no_reward_panel = ActionForm(
-                title=self.language_manager.GetText('INVITE_REWARD_CLAIM_RESULT_TITLE'),
-                content=self.language_manager.GetText('INVITE_REWARD_CLAIM_NOTHING'),
-                on_close=None,
+            return 0
+        cfg = self.get_invite_reward_config()
+        has_reward = bool(
+            (str(cfg.get('item_name') or '').strip() and int(cfg.get('item_count', 0) or 0) > 0)
+            or float(cfg.get('money', 0) or 0) > 0
+            or int(cfg.get('free_blocks', 0) or 0) > 0
+        )
+        updated = self.database_manager.execute_and_get_rowcount(
+            "UPDATE player_basic_info SET pending_invite_reward_times = 0 "
+            "WHERE xuid = ? AND COALESCE(pending_invite_reward_times, 0) > 0",
+            (player_xuid,),
+        )
+        if updated != 1:
+            return 0
+        if not has_reward:
+            return pending_times
+        mail_content = self.language_manager.GetTextOrDefault(
+            'INVITE_REWARD_MAIL_CONTENT_DEFAULT',
+            '恭喜获得 {0} 份邀请奖励，请点击下方按钮领取附件！',
+        ).format(pending_times)
+        mail_id = self.send_invite_reward_mail(
+            player_xuid,
+            getattr(player, "name", "") or "",
+            times=pending_times,
+            content=mail_content,
+            notify_online=notify_online,
+        )
+        if not mail_id:
+            self.add_pending_invite_rewards(player_xuid, pending_times)
+            self.logger.error(
+                f"{ColorFormat.RED}[ARC Core]Migrate pending invite rewards to mail failed xuid={player_xuid!r} times={pending_times}"
             )
-            no_reward_panel.add_button(
-                self.language_manager.GetText('RETURN_BUTTON_TEXT') or '返回',
-                icon=self._ui_icon(ui_icons.BACK),
-                on_click=back_cb,
-            )
-            player.send_form(no_reward_panel)
-            return
+            return 0
+        return pending_times
 
-        # 发放奖励（按照累计次数一次性发放）
-        self.grant_invite_reward_to_player(player, pending_times)
+    def claim_invite_rewards(self, player: Player, on_back=None):
+        """兼容旧入口：若有旧版待领次数则转为邮箱附件，并引导玩家到邮箱领取。"""
+        back_cb = on_back if callable(on_back) else self.show_main_menu
+        migrated = self._migrate_pending_invite_rewards_to_mail(player, notify_online=False)
 
-        # 清零数据库中的待领取次数
-        try:
-            self.database_manager.update(
-                table='player_basic_info',
-                data={'pending_invite_reward_times': 0},
-                where='xuid = ?',
-                params=(player_xuid,)
-            )
-        except Exception as e:
-            self.logger.error(f"{ColorFormat.RED}[ARC Core]Clear pending invite reward times error: {str(e)}")
+        if migrated <= 0:
+            content = self.language_manager.GetText('INVITE_REWARD_CLAIM_NOTHING')
+        else:
+            content = self.language_manager.GetTextOrDefault(
+                'INVITE_REWARD_MIGRATED_TO_MAIL_CONTENT',
+                '已将 {0} 份待领邀请奖励发至您的邮箱，请打开主菜单「邮箱」领取附件！',
+            ).format(migrated)
 
-        result_content = self.language_manager.GetText('INVITE_REWARD_CLAIM_RESULT_CONTENT').format(pending_times)
-        result_panel = ActionForm(
+        panel = ActionForm(
             title=self.language_manager.GetText('INVITE_REWARD_CLAIM_RESULT_TITLE'),
-            content=result_content,
+            content=content,
             on_close=None,
         )
-        result_panel.add_button(
+        panel.add_button(
             self.language_manager.GetText('RETURN_BUTTON_TEXT') or '返回',
             icon=self._ui_icon(ui_icons.BACK),
             on_click=back_cb,
         )
-        player.send_form(result_panel)
+        player.send_form(panel)
 
     def show_change_password_panel(self, player: Player) -> None:
         """我的信息入口：已设密码则验证旧密码后修改；未设密码则走注册设密流程并回到我的信息。"""
@@ -9764,6 +9836,16 @@ class ARCCorePlugin(Plugin):
                     self._format_money_display(attach_money)
                 )
             )
+        try:
+            attach_free_blocks = int(view.get("free_land_blocks") or 0)
+        except (TypeError, ValueError):
+            attach_free_blocks = 0
+        if attach_free_blocks > 0:
+            attach_lines.append(
+                self.language_manager.GetTextOrDefault(
+                    "MAIL_ATTACH_FREE_LAND_BLOCKS_LINE", "§b免费领地格子 ×{0}§r"
+                ).format(attach_free_blocks)
+            )
         for it in view.get("items") or []:
             attach_lines.append(
                 self.language_manager.GetText("MAIL_ATTACH_ITEM_LINE").format(
@@ -9841,6 +9923,24 @@ class ARCCorePlugin(Plugin):
                 )
         for desc in self._grant_items_to_player(player, view.get("items") or []):
             parts.append(desc)
+        try:
+            free_blocks = int(view.get("free_land_blocks") or 0)
+        except (TypeError, ValueError):
+            free_blocks = 0
+        if free_blocks > 0:
+            current_free_blocks = self.get_player_free_land_blocks(player)
+            if self.set_player_free_land_blocks(player, current_free_blocks + free_blocks):
+                parts.append(
+                    self.language_manager.GetTextOrDefault(
+                        "MAIL_CLAIM_FREE_LAND_BLOCKS_PART", "免费领地格子 {0}"
+                    ).format(free_blocks)
+                )
+            else:
+                self.report_arc_error(
+                    "MAIL02",
+                    f"mail claim free_land_blocks failed mail={view.get('mail_id')!r} player={player.name!r} blocks={free_blocks!r}",
+                    player,
+                )
         return parts
 
     def _mail_claim_attachments(self, player: Player, mail_id: str):

@@ -22,6 +22,8 @@ class MailSystem:
     # 单封邮件附件物品条数上限（背包发放按条 give，防刷屏）
     MAX_ATTACHMENT_ITEMS = 12
     DEFAULT_EXPIRE_DAYS = 30.0
+    # 虚拟奖励标记（存入 items_json，兼容旧版同步中心，无需改表结构）
+    REWARD_FREE_LAND_BLOCKS = "free_land_blocks"
 
     def __init__(self, database_manager, setting_manager, logger=None):
         self.db = database_manager
@@ -108,6 +110,8 @@ class MailSystem:
         for it in items:
             if not isinstance(it, dict):
                 continue
+            if it.get("arc_reward"):
+                continue
             name = str(it.get("item_name") or it.get("type") or it.get("id") or "").strip()
             try:
                 count = int(it.get("count", 1))
@@ -150,6 +154,50 @@ class MailSystem:
             return 0.0
         return time.time() + days * 86400.0
 
+    @staticmethod
+    def encode_attachments_json(items: Optional[List], free_land_blocks: int = 0) -> str:
+        """编码 items_json：真实物品经 normalize_items，免费领地格子以虚拟奖励项附带。"""
+        payload: List[Dict[str, Any]] = MailSystem.normalize_items(items)
+        try:
+            fb = max(0, int(free_land_blocks or 0))
+        except (TypeError, ValueError):
+            fb = 0
+        if fb > 0:
+            payload.append({
+                "arc_reward": MailSystem.REWARD_FREE_LAND_BLOCKS,
+                "name": "免费领地格子",
+                "count": fb,
+            })
+        return json.dumps(payload, ensure_ascii=False)
+
+    @staticmethod
+    def decode_attachments_json(raw_json: Any) -> tuple:
+        """解析 items_json：拆分返回 (真实物品列表, 免费领地格子数)。"""
+        try:
+            parsed = json.loads(str(raw_json or "[]"))
+        except (TypeError, ValueError):
+            return [], 0
+        if not isinstance(parsed, list):
+            return [], 0
+        real_items: List[Dict[str, Any]] = []
+        free_land_blocks = 0
+        for it in parsed:
+            if not isinstance(it, dict):
+                continue
+            reward_kind = str(it.get("arc_reward") or "").strip()
+            if reward_kind == MailSystem.REWARD_FREE_LAND_BLOCKS:
+                try:
+                    c = int(it.get("count", 0))
+                except (TypeError, ValueError):
+                    c = 0
+                if c > 0:
+                    free_land_blocks += c
+                continue
+            if reward_kind:
+                continue
+            real_items.append(it)
+        return real_items, free_land_blocks
+
     def send_mail(
         self,
         receiver_xuid: str,
@@ -160,6 +208,7 @@ class MailSystem:
         items: Optional[List] = None,
         money: float = 0.0,
         expire_days: Optional[float] = None,
+        free_land_blocks: int = 0,
     ) -> str:
         """发一封个人邮件。返回 mail_id；参数无效返回空串。"""
         receiver_xuid = str(receiver_xuid or "").strip()
@@ -174,6 +223,7 @@ class MailSystem:
             items=items,
             money=money,
             expire_days=expire_days,
+            free_land_blocks=free_land_blocks,
         )
 
     def send_global_mail(
@@ -184,6 +234,7 @@ class MailSystem:
         items: Optional[List] = None,
         money: float = 0.0,
         expire_days: Optional[float] = None,
+        free_land_blocks: int = 0,
     ) -> str:
         """发一封全服邮件（所有玩家各自领取附件）。返回 mail_id。"""
         return self._insert_mail(
@@ -195,6 +246,7 @@ class MailSystem:
             items=items,
             money=money,
             expire_days=expire_days,
+            free_land_blocks=free_land_blocks,
         )
 
     def _insert_mail(
@@ -207,8 +259,8 @@ class MailSystem:
         items: Optional[List],
         money: float,
         expire_days: Optional[float],
+        free_land_blocks: int = 0,
     ) -> str:
-        norm_items = self.normalize_items(items)
         try:
             money_val = max(0.0, round(float(money or 0), 2))
         except (TypeError, ValueError):
@@ -221,7 +273,7 @@ class MailSystem:
             "sender_name": str(sender_name or "").strip(),
             "title": str(title or "").strip(),
             "content": str(content or ""),
-            "items_json": json.dumps(norm_items, ensure_ascii=False),
+            "items_json": self.encode_attachments_json(items, free_land_blocks=free_land_blocks),
             "money": money_val,
             "is_global": 1 if receiver_xuid == self.GLOBAL_XUID else 0,
             "claimed": 0,
@@ -287,11 +339,9 @@ class MailSystem:
     def build_view(self, row: Dict[str, Any], xuid: str) -> Dict[str, Any]:
         """行数据 → 玩家视角视图：补充已读/领取/附件信息。"""
         view = dict(row)
-        try:
-            items = json.loads(str(view.get("items_json") or "[]"))
-        except (TypeError, ValueError):
-            items = []
-        view["items"] = items if isinstance(items, list) else []
+        items, free_land_blocks = self.decode_attachments_json(view.get("items_json"))
+        view["items"] = items
+        view["free_land_blocks"] = free_land_blocks
         view["is_global"] = int(view.get("is_global") or 0)
         if view["is_global"]:
             state = self.db.query_one(
@@ -309,7 +359,7 @@ class MailSystem:
         except (TypeError, ValueError):
             money = 0.0
         view["money"] = money
-        view["has_attachment"] = bool(view["items"]) or money > 0
+        view["has_attachment"] = bool(view["items"]) or money > 0 or free_land_blocks > 0
         view["unread"] = view["read_flag"] == 0
         view["unclaimed"] = view["has_attachment"] and view["claimed"] == 0
         expire = float(view.get("expire_time") or 0)
@@ -447,10 +497,8 @@ class MailSystem:
             (),
         )
         for row in rows:
-            try:
-                items = json.loads(str(row.get("items_json") or "[]"))
-            except (TypeError, ValueError):
-                items = []
-            row["items"] = items if isinstance(items, list) else []
+            items, free_land_blocks = self.decode_attachments_json(row.get("items_json"))
+            row["items"] = items
+            row["free_land_blocks"] = free_land_blocks
             row["is_global"] = int(row.get("is_global") or 0)
         return rows

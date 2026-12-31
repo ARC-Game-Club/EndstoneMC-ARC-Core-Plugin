@@ -5409,7 +5409,7 @@ class ARCCorePlugin(Plugin):
         return True
 
     def _register_core_main_menu_buttons(self) -> None:
-        """注册弧光核心自带主菜单按钮；优先级从 3 起，保持原相对顺序。"""
+        """注册弧光核心自带主菜单按钮；高频/待办项置顶，核心个人入口直达主菜单。"""
         lm = self.language_manager
         self._put_main_menu_button(
             "arc_core:checkin",
@@ -5418,6 +5418,14 @@ class ARCCorePlugin(Plugin):
             priority=lambda p: 0 if not self._player_has_checked_in_today(p) else 99,
             visible=lambda _p: self._is_checkin_enabled(),
             icon=ui_icons.CHECKIN,
+        )
+        self._put_main_menu_button(
+            "arc_core:claim_invite_reward",
+            text=self._claim_invite_reward_menu_text,
+            on_click=lambda p: self.claim_invite_rewards(p, on_back=self.show_main_menu),
+            priority=1,
+            visible=lambda p: self._get_player_pending_invite_reward_times(p) > 0,
+            icon=ui_icons.CLAIM_REWARD,
         )
         self._put_main_menu_button(
             "arc_core:newbie",
@@ -5453,16 +5461,45 @@ class ARCCorePlugin(Plugin):
             "arc_core:mail",
             text=lambda p: self._mail_menu_button_text(p),
             on_click=self.show_mailbox_panel,
-            priority=7,
+            priority=self._mail_menu_priority,
             icon=ui_icons.MAIL,
         )
         # 公会入口由 arc_guild 插件 api_register_main_menu_button 自行注册
         self._put_main_menu_button(
-            "arc_core:tools",
-            text=lambda _p: lm.GetText("MAIN_MENU_TOOLS_BUTTON"),
-            on_click=self.show_arc_tools_menu,
+            "arc_core:achievements",
+            text=lambda _p: lm.GetText("MY_ACHIEVEMENTS_BUTTON") or "我的成就",
+            on_click=self.show_arc_achievement_menu,
             priority=8,
-            icon=ui_icons.TOOLS,
+            visible=lambda _p: bool(self.server.plugin_manager.get_plugin("arc_achievement")),
+            icon=ui_icons.ACHIEVEMENTS,
+        )
+        self._put_main_menu_button(
+            "arc_core:titles",
+            text=lambda _p: lm.GetText("TITLE_MANAGE_BUTTON") or "头衔管理",
+            on_click=self.show_title_manage_panel,
+            priority=9,
+            icon=ui_icons.TITLE_MANAGE,
+        )
+        self._put_main_menu_button(
+            "arc_core:my_info",
+            text=lambda _p: lm.GetText("MAIN_MENU_MY_INFO_NAME") or "我的信息",
+            on_click=self.show_my_info_panel,
+            priority=10,
+            icon=ui_icons.MY_INFO,
+        )
+        self._put_main_menu_button(
+            "arc_core:small_horn",
+            text=lambda _p: lm.GetText("SMALL_HORN_MENU_BUTTON") or "小喇叭",
+            on_click=lambda p: self.show_small_horn_buy_panel(p, on_panel_close=self.show_main_menu),
+            priority=11,
+            icon=ui_icons.HORN,
+        )
+        self._put_main_menu_button(
+            "arc_core:suicide",
+            text=lambda _p: lm.GetText("SUICIDE_FUNC_BUTTON") or "重生",
+            on_click=self.show_suicide_confirm_panel,
+            priority=12,
+            icon=ui_icons.SUICIDE,
         )
         self._put_main_menu_button(
             "arc_core:op",
@@ -5857,33 +5894,58 @@ class ARCCorePlugin(Plugin):
         )
 
     def show_arc_tools_menu(self, player: Player):
-        """我的信息、小喇叭、重生等快捷功能入口。"""
-        tools_form = ActionForm(
-            title=self.language_manager.GetText("MAIN_MENU_TOOLS_TITLE"),
-            content=self.language_manager.GetText("MAIN_MENU_TOOLS_CONTENT"),
+        """兼容旧调用：工具子菜单已扁平化并入主菜单。"""
+        self.show_main_menu(player)
+
+    def show_suicide_confirm_panel(self, player: Player):
+        """重生二次确认面板，避免主菜单直达按钮误触。"""
+        lm = self.language_manager
+        confirm_form = ActionForm(
+            title=lm.GetTextOrDefault("SUICIDE_CONFIRM_TITLE", "确认重生"),
+            content=lm.GetTextOrDefault(
+                "SUICIDE_CONFIRM_CONTENT",
+                "确定要立即重生吗？该操作将执行自杀重生，请注意随身物品安全。",
+            ),
             on_close=None,
         )
-        tools_form.add_button(
-            self.language_manager.GetText("MAIN_MENU_MY_INFO_NAME"),
-            icon=self._ui_icon(ui_icons.MY_INFO),
-            on_click=self.show_my_info_panel,
-        )
-        tools_form.add_button(
-            self.language_manager.GetText("SMALL_HORN_MENU_BUTTON"),
-            icon=self._ui_icon(ui_icons.HORN),
-            on_click=lambda p: self.show_small_horn_buy_panel(p, on_panel_close=self.show_arc_tools_menu),
-        )
-        tools_form.add_button(
-            self.language_manager.GetText("SUICIDE_FUNC_BUTTON"),
+        confirm_form.add_button(
+            lm.GetTextOrDefault("SUICIDE_CONFIRM_YES_BUTTON", "确认重生"),
             icon=self._ui_icon(ui_icons.SUICIDE),
             on_click=self.execute_suicide,
         )
-        tools_form.add_button(
-            self.language_manager.GetText("RETURN_BUTTON_TEXT"),
+        confirm_form.add_button(
+            lm.GetText("RETURN_BUTTON_TEXT") or "返回",
             icon=self._ui_icon(ui_icons.BACK),
             on_click=self.show_main_menu,
         )
-        player.send_form(tools_form)
+        player.send_form(confirm_form)
+
+    def _get_player_pending_invite_reward_times(self, player: Player) -> int:
+        """查询玩家待领取邀请奖励次数；缺失或异常时返回 0。"""
+        player_xuid = str(getattr(player, "xuid", "") or "")
+        if not player_xuid:
+            return 0
+        try:
+            pending_info = self.database_manager.query_one(
+                "SELECT pending_invite_reward_times FROM player_basic_info WHERE xuid = ?",
+                (player_xuid,),
+            )
+            if pending_info is None:
+                return 0
+            return int(pending_info.get("pending_invite_reward_times", 0) or 0)
+        except Exception:
+            return 0
+
+    def _claim_invite_reward_menu_text(self, player: Player) -> str:
+        """主菜单领取邀请奖励按钮文本（带待领份数）。"""
+        pending = self._get_player_pending_invite_reward_times(player)
+        template = self.language_manager.GetTextOrDefault(
+            "MY_INFO_CLAIM_INVITE_REWARD_BUTTON_COUNT", ""
+        )
+        if template:
+            return template.format(pending)
+        base = self.language_manager.GetText("MY_INFO_CLAIM_INVITE_REWARD_BUTTON") or "领取邀请奖励"
+        return f"{base}（{pending} 份）"
 
     def execute_suicide(self, player: Player):
         player.perform_command('suicide')
@@ -5926,16 +5988,7 @@ class ARCCorePlugin(Plugin):
         else:
             inviter_name = self.language_manager.GetText('INVITER_NONE_TEXT')
 
-        pending_info = self.database_manager.query_one(
-            "SELECT pending_invite_reward_times FROM player_basic_info WHERE xuid = ?",
-            (player_xuid,)
-        )
-        pending_times = 0
-        if pending_info is not None:
-            try:
-                pending_times = int(pending_info.get('pending_invite_reward_times', 0) or 0)
-            except (ValueError, TypeError):
-                pending_times = 0
+        pending_times = self._get_player_pending_invite_reward_times(player)
 
         info_content = self.language_manager.GetText('MY_INFO_PANEL_CONTENT').format(
             player_name,
@@ -5966,22 +6019,7 @@ class ARCCorePlugin(Plugin):
             my_info_panel.add_button(
                 self.language_manager.GetText('MY_INFO_CLAIM_INVITE_REWARD_BUTTON'),
                 icon=self._ui_icon(ui_icons.CLAIM_REWARD),
-                on_click=self.claim_invite_rewards
-            )
-
-        # 头衔管理
-        my_info_panel.add_button(
-            self.language_manager.GetText('TITLE_MANAGE_BUTTON'),
-            icon=self._ui_icon(ui_icons.TITLE_MANAGE),
-            on_click=self.show_title_manage_panel
-        )
-
-        # 我的成就（独立插件 arc_achievement）
-        if self.server.plugin_manager.get_plugin('arc_achievement'):
-            my_info_panel.add_button(
-                self.language_manager.GetText('MY_ACHIEVEMENTS_BUTTON'),
-                icon=self._ui_icon(ui_icons.ACHIEVEMENTS),
-                on_click=self.show_arc_achievement_menu,
+                on_click=lambda p: self.claim_invite_rewards(p, on_back=self.show_my_info_panel),
             )
 
         my_info_panel.add_button(
@@ -5990,11 +6028,11 @@ class ARCCorePlugin(Plugin):
             on_click=self.show_change_password_panel,
         )
 
-        # 返回工具菜单
+        # 返回主菜单
         my_info_panel.add_button(
             self.language_manager.GetText('RETURN_BUTTON_TEXT'),
             icon=self._ui_icon(ui_icons.BACK),
-            on_click=self.show_arc_tools_menu,
+            on_click=self.show_main_menu,
         )
 
         player.send_form(my_info_panel)
@@ -6037,7 +6075,8 @@ class ARCCorePlugin(Plugin):
             )
         panel.add_button(
             self.language_manager.GetText('RETURN_BUTTON_TEXT'),
-            on_click=self.show_my_info_panel,
+            icon=self._ui_icon(ui_icons.BACK),
+            on_click=self.show_main_menu,
         )
         player.send_form(panel)
 
@@ -6665,26 +6704,22 @@ class ARCCorePlugin(Plugin):
         )
         player.send_form(fill_inviter_panel)
 
-    def claim_invite_rewards(self, player: Player):
+    def claim_invite_rewards(self, player: Player, on_back=None):
         """领取玩家待领取的邀请奖励"""
         player_xuid = str(player.xuid)
-        pending_info = self.database_manager.query_one(
-            "SELECT pending_invite_reward_times FROM player_basic_info WHERE xuid = ?",
-            (player_xuid,)
-        )
-
-        pending_times = 0
-        if pending_info is not None:
-            try:
-                pending_times = int(pending_info.get('pending_invite_reward_times', 0) or 0)
-            except (ValueError, TypeError):
-                pending_times = 0
+        back_cb = on_back if callable(on_back) else self.show_main_menu
+        pending_times = self._get_player_pending_invite_reward_times(player)
 
         if pending_times <= 0:
             no_reward_panel = ActionForm(
                 title=self.language_manager.GetText('INVITE_REWARD_CLAIM_RESULT_TITLE'),
                 content=self.language_manager.GetText('INVITE_REWARD_CLAIM_NOTHING'),
                 on_close=None,
+            )
+            no_reward_panel.add_button(
+                self.language_manager.GetText('RETURN_BUTTON_TEXT') or '返回',
+                icon=self._ui_icon(ui_icons.BACK),
+                on_click=back_cb,
             )
             player.send_form(no_reward_panel)
             return
@@ -6708,6 +6743,11 @@ class ARCCorePlugin(Plugin):
             title=self.language_manager.GetText('INVITE_REWARD_CLAIM_RESULT_TITLE'),
             content=result_content,
             on_close=None,
+        )
+        result_panel.add_button(
+            self.language_manager.GetText('RETURN_BUTTON_TEXT') or '返回',
+            icon=self._ui_icon(ui_icons.BACK),
+            on_click=back_cb,
         )
         player.send_form(result_panel)
 
@@ -9586,6 +9626,14 @@ class ARCCorePlugin(Plugin):
     # ------------------------------------------------------------------
     # 邮件系统（网游式邮箱：个人/全服邮件、附件物品+金币、全服通告、过期清理）
     # ------------------------------------------------------------------
+
+    def _mail_menu_priority(self, player: Player) -> int:
+        """主菜单邮箱优先级：有未读邮件时置顶到 priority=2，无未读时为 7。"""
+        try:
+            unread = self.mail_system.count_unread(str(getattr(player, "xuid", "") or ""))
+            return 2 if int(unread or 0) > 0 else 7
+        except Exception:
+            return 7
 
     def _mail_menu_button_text(self, player: Player) -> str:
         """主菜单邮箱按钮：有未读时在文本里带数量。"""

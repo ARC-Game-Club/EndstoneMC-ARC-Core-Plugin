@@ -1499,3 +1499,9 @@ NEWBIE_BOOK_CONTENT_LABEL=正文内容（多行请参照输入框内的示例写
 NEWBIE_BOOK_JOIN_HINT=§e[欢迎] §f新玩家你好！已为你打开《新手手册》，可点「返回」进入主菜单；之后随时在 §b/arc§r 里点 §a新手引导§r 回看。
 NEWBIE_BOOK_COVER_HINT=点下方按钮进入各板块 ↓
 NEWBIE_BOOK_SECTION_HINT=点下方按钮阅读各章节 ↓
+
+# ---- 主菜单扁平化优化（0.9.102+）----
+MY_INFO_CLAIM_INVITE_REWARD_BUTTON_COUNT=领取邀请奖励（{0} 份）
+SUICIDE_CONFIRM_TITLE=确认重生
+SUICIDE_CONFIRM_CONTENT=确定要立即重生吗？该操作将执行自杀重生，请注意随身物品安全。
+SUICIDE_CONFIRM_YES_BUTTON=确认重生

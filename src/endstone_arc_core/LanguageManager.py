@@ -59,6 +59,18 @@ class LanguageManager:
         else:
             return LanguageManager.language_dict[target_lang][key].replace('\\n', '\n')
 
+    def GetTextOrDefault(self, key, default="", lang_code=None):
+        """读取语言键；缺失或为空时返回 default，且不向语言文件追加空键。"""
+        target_lang = (lang_code or self.language_code).upper()
+
+        if target_lang not in LanguageManager.language_dict:
+            LanguageManager(target_lang)
+
+        val = LanguageManager.language_dict[target_lang].get(key, "")
+        if not val:
+            return default
+        return val.replace('\\n', '\n')
+
     def ReloadCurrentLanguage(self):
         """重新从文件加载当前语言（实例对应的 language_code）"""
         if self.language_code in LanguageManager.language_dict:
